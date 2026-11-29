@@ -55,6 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         calendar.start()
         weather.start()
         dictation.start()
+        vm.localSend.start()
         MenuBarOrganizer.shared.start()
 
         // ⌃⌘V. ⌘⇧V is avoided because many apps use it for Paste and Match Style.

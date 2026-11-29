@@ -36,6 +36,7 @@ enum DebugCommands {
         case "clipboard": vm.toggleClipboard()
         case "calendar": vm.open(.calendar)
         case "activity": vm.open(.activity)
+        case "localsend": vm.open(.localsend)
         case "close": vm.close()
         case "camera": vm.toggleCamera()
         case "peek": vm.show(.nowPlaying)

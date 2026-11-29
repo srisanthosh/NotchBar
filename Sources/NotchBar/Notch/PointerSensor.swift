@@ -8,6 +8,8 @@ import AppKit
 @MainActor
 final class PointerSensor {
     var onEnter: (() -> Void)?
+    /// A drag that carries files came over the closed notch.
+    var onFileDrag: (() -> Void)?
     private let window: NSPanel
 
     init() {
@@ -23,6 +25,7 @@ final class PointerSensor {
         window.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         let view = TrackingView()
         view.onEnter = { [weak self] in self?.onEnter?() }
+        view.onFileDrag = { [weak self] in self?.onFileDrag?() }
         window.contentView = view
     }
 
@@ -43,6 +46,22 @@ final class PointerSensor {
 
     private final class TrackingView: NSView {
         var onEnter: (() -> Void)?
+        var onFileDrag: (() -> Void)?
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            registerForDraggedTypes([.fileURL])
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        // The sensor never takes the drop. It only notices files arriving, so the notch can
+        // open and its LocalSend tab can take them.
+        override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+            let files = sender.draggingPasteboard.canReadObject(forClasses: [NSURL.self],
+                                                                options: [.urlReadingFileURLsOnly: true])
+            if files { onFileDrag?() }
+            return []
+        }
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()

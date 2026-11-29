@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct NotchRootView: View {
     @ObservedObject var vm: NotchViewModel
@@ -34,6 +35,12 @@ struct NotchRootView: View {
         .shadow(color: .black.opacity(vm.isExpanded || vm.banner != nil ? 0.55 : 0), radius: 16, y: 8)
         .contentShape(NotchShape(topRadius: vm.topRadius, bottomRadius: vm.bottomRadius))
         .offset(x: vm.shapeOffset)
+        // Files dragged onto the notch while the pointer is already on it (the sensor covers the
+        // case where it isn't). Inner drop targets, like the LocalSend dropzone, take the drop itself.
+        .onDrop(of: [UTType.fileURL], isTargeted: Binding(
+            get: { false },
+            set: { targeted in if targeted { vm.openForFileDrag() } }
+        )) { _ in false }
         .animation(.spring(response: 0.4, dampingFraction: 0.8), value: vm.leftWing)
     }
 }

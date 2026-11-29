@@ -39,6 +39,7 @@ final class NotchController {
             MainActor.assumeIsolated { self?.layout() }
         }
         sensor.onEnter = { [weak self] in self?.startTracking(checkNow: true) }
+        sensor.onFileDrag = { [weak self] in self?.fileDragEntered() }
         // Anything that changes the notch's size or position moves the sensor with it.
         Publishers.MergeMany(vm.objectWillChange, vm.media.objectWillChange, vm.timer.objectWillChange, vm.dictation.objectWillChange)
             .sink { [weak self] _ in self?.queueSensorUpdate() }
@@ -67,6 +68,13 @@ final class NotchController {
     }
 
     // MARK: Pointer
+
+    /// Files are being dragged over the closed notch: open it on LocalSend. The window has to
+    /// accept mouse events at once, or it can't be a drop target (no pointer moves arrive mid-drag).
+    func fileDragEntered() {
+        guard vm.openForFileDrag() else { return }
+        panel.ignoresMouseEvents = false
+    }
 
     private var isTracking: Bool { !moveMonitors.isEmpty }
 

@@ -28,6 +28,11 @@ enum NotchMenu {
                 vm.setEnabled(tab, !vm.isEnabled(tab))
             }
         }))
+        let dragOpen = Item("Open LocalSend When Dragging Files", checked: vm.opensLocalSendOnDrag) {
+            vm.opensLocalSendOnDrag.toggle()
+        }
+        dragOpen.toolTip = "Drag files over the notch and it opens the LocalSend tab, ready for the drop."
+        menu.addItem(dragOpen)
         menu.addItem(.separator())
         addClaudeItems(to: menu, vm: vm)
         menu.addItem(.separator())

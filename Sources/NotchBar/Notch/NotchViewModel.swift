@@ -6,9 +6,15 @@ import ApplicationServices
 @MainActor
 final class NotchViewModel: ObservableObject {
     enum Tab: String, CaseIterable, Identifiable {
-        case home, media, claude, timer, clipboard, calendar, activity
+        case home, media, claude, timer, clipboard, calendar, activity, localsend
         var id: String { rawValue }
-        var title: String { rawValue == "claude" ? "Claude" : rawValue.capitalized }
+        var title: String {
+            switch self {
+            case .claude: return "Claude"
+            case .localsend: return "LocalSend"
+            default: return rawValue.capitalized
+            }
+        }
 
         /// The tabs that existed before tab preferences were saved, so a tab added later
         /// shows up for everyone once instead of staying hidden by an old preference.
@@ -75,6 +81,7 @@ final class NotchViewModel: ObservableObject {
     let dictation: DictationMonitor
     let activity: ActivityMonitor
     let camera = CameraGlance()
+    let localSend = LocalSendStore()
 
     static let openSpring = Animation.spring(response: 0.42, dampingFraction: 0.76)
     static let closeSpring = Animation.spring(response: 0.36, dampingFraction: 0.95)
@@ -140,6 +147,16 @@ final class NotchViewModel: ObservableObject {
             }
             .store(in: &bag)
         clipboard.isEnabled = isEnabled(.clipboard)
+        // LocalSend: the file chooser and the name prompt keep the notch open, and an incoming
+        // transfer opens the LocalSend tab so it can be accepted or declined.
+        localSend.holdOpen = { [weak self] hold in self?.isMenuOpen = hold }
+        localSend.toast = { [weak self] text in self?.showToast(text) }
+        localSend.onIncomingRequest = { [weak self] in
+            guard let self, self.isEnabled(.localsend) else { return false }
+            self.open(.localsend)
+            self.isSticky = true
+            return true
+        }
         if !enabledTabs.contains(tab) { tab = enabledTabs[0] }
     }
 
@@ -195,6 +212,7 @@ final class NotchViewModel: ObservableObject {
         case _ where showsCamera: content = 262
         case .home: content = 346
         case .calendar, .activity: content = 222
+        case .localsend: content = 200
         default: content = 150
         }
         // A toast gets its own strip below the content instead of covering it.
@@ -206,6 +224,28 @@ final class NotchViewModel: ObservableObject {
         if banner != nil { return bannerSize }
         let c = collapsedSize
         return isHovering ? CGSize(width: c.width + 12, height: c.height + 3) : c
+    }
+
+    // MARK: Dragging files
+
+    /// Whether dragging files over the notch opens LocalSend. On by default.
+    var opensLocalSendOnDrag: Bool {
+        get { UserDefaults.standard.object(forKey: "opensLocalSendOnDrag") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "opensLocalSendOnDrag"); objectWillChange.send() }
+    }
+
+    /// Files are being dragged over the notch: show the LocalSend tab, and keep the notch open
+    /// until the drop. Returns whether it did anything.
+    @discardableResult
+    func openForFileDrag() -> Bool {
+        guard opensLocalSendOnDrag, isEnabled(.localsend) else { return false }
+        if !isExpanded {
+            open(.localsend)
+        } else if tab != .localsend || showsCamera {
+            select(.localsend)
+        }
+        isSticky = true
+        return true
     }
 
     // MARK: Tabs
