@@ -155,6 +155,8 @@ final class NotchController {
             if inside && !vm.isExpanded {
                 NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
             }
+            // A pointer on the notch means someone is looking, whatever the last notification said.
+            if inside && !SystemActivity.shared.isAwake { SystemActivity.shared.recheck() }
             withAnimation(.spring(response: 0.32, dampingFraction: 0.68)) { vm.isHovering = inside }
         }
         guard vm.isExpanded else {

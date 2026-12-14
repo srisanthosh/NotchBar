@@ -85,6 +85,9 @@ struct ExpandedNotch: View {
             Spacer(minLength: vm.geometry.notchWidth + 16)
 
             HStack(spacing: 7) {
+                CaptureButton(isRecording: vm.capture.isRecording) {
+                    if vm.capture.isRecording { vm.stopRecording() } else { CaptureMenu.show(vm: vm) }
+                }
                 CameraButton(isOn: vm.showsCamera) { vm.toggleCamera() }
                 BatteryIndicator()
                 CircleIconButton(systemName: "lock.fill", size: 24, iconSize: 10.5, help: "Lock Screen") {

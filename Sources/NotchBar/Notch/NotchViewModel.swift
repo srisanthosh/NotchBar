@@ -22,6 +22,7 @@ final class NotchViewModel: ObservableObject {
         case timerDone
         case meeting(CalendarEvent)
         case device(DeviceEvent)
+        case capture(CaptureResult)
 
         /// A banner never replaces one with a higher priority.
         var priority: Int {
@@ -31,7 +32,7 @@ final class NotchViewModel: ObservableObject {
             // A device switching restores its saved volume, which reports a volume change,
             // so a device outranks the volume HUD that would otherwise replace it at once.
             case .device: return 2
-            case .timerDone, .meeting: return 3
+            case .timerDone, .meeting, .capture: return 3
             }
         }
 
@@ -42,6 +43,7 @@ final class NotchViewModel: ObservableObject {
             case .device(let event): return event.connected ? 5 : 3.5
             case .meeting: return 20
             case .timerDone: return 30
+            case .capture(let result): return result.isFailure ? 9 : 6
             }
         }
 
@@ -75,6 +77,7 @@ final class NotchViewModel: ObservableObject {
     let dictation: DictationMonitor
     let activity: ActivityMonitor
     let camera = CameraGlance()
+    let capture = ScreenCapture()
 
     static let openSpring = Animation.spring(response: 0.42, dampingFraction: 0.76)
     static let closeSpring = Animation.spring(response: 0.36, dampingFraction: 0.95)
@@ -104,6 +107,10 @@ final class NotchViewModel: ObservableObject {
             .sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &bag)
         dictation.$listening.removeDuplicates()
             .sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &bag)
+        // The recording indicator takes the left side of the closed notch.
+        capture.$recordingSince.map { $0 != nil }.removeDuplicates()
+            .sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &bag)
+        capture.onResult = { [weak self] result in self?.show(.capture(result)) }
         timer.onFinish = { [weak self] in self?.timerFinished() }
         hudService.present = { [weak self] state in self?.show(.hud(state)) }
         hudService.presentDevice = { [weak self] event in self?.show(.device(event)) }
@@ -117,6 +124,10 @@ final class NotchViewModel: ObservableObject {
                 guard let self else { return }
                 activity.setActive(expanded && (tab == .activity || (tab == .home && self.isEnabled(.activity))))
             }
+            .store(in: &bag)
+        // Clipboard thumbnails are only needed while the notch is open.
+        $isExpanded.removeDuplicates().dropFirst().filter { !$0 }
+            .sink { [weak self] _ in self?.clipboard.releaseThumbnails() }
             .store(in: &bag)
         // The camera runs only while its preview can be seen.
         Publishers.CombineLatest($isExpanded, $showsCamera)
@@ -163,6 +174,7 @@ final class NotchViewModel: ObservableObject {
     /// The closed notch only extends as far as its content, so it covers as little of the
     /// menu bar as possible: nothing on the left unless music plays or a timer runs.
     var leftWing: CGFloat {
+        if capture.isRecording { return 76 }
         if dictation.listening != nil { return 58 }
         if timer.isActive && isEnabled(.timer) { return 76 }
         return media.nowPlaying?.isPlaying == true && isEnabled(.media) ? 38 : 0
@@ -183,6 +195,11 @@ final class NotchViewModel: ObservableObject {
         if banner?.isHUD == true { return CGSize(width: max(base + 40, 320), height: geometry.notchHeight + 38) }
         if case .device(let event) = banner {
             return CGSize(width: max(base + 90, 390), height: geometry.notchHeight + (event.battery.isEmpty ? 58 : 108))
+        }
+        // Copy, a Finder button and a close button, or a message with a button to Settings.
+        if case .capture(let result) = banner {
+            if result.isFailure { return CGSize(width: max(base + 150, 540), height: geometry.notchHeight + 64) }
+            return CGSize(width: max(base + 120, 430), height: geometry.notchHeight + 54)
         }
         // Snooze, Join and Dismiss sit side by side, so a meeting needs the room.
         if case .meeting = banner { return CGSize(width: max(base + 120, 420), height: geometry.notchHeight + 50) }
@@ -276,6 +293,7 @@ final class NotchViewModel: ObservableObject {
         guard !isExpanded else {
             if new == .timerDone && isEnabled(.timer) { select(.timer) }
             // A reminder still reaches you while the notch is open, as a line at the bottom.
+            if case .capture(let result) = new { showToast(Self.toastText(for: result)) }
             if case .meeting(let event) = new {
                 let minutes = Int(ceil(event.start.timeIntervalSinceNow / 60))
                 showToast(minutes > 0 ? "\(event.title) starts in \(minutes) min" : "\(event.title) is starting now")
@@ -297,6 +315,42 @@ final class NotchViewModel: ObservableObject {
             banner = new
         }
         scheduleBannerHide(after: new.duration)
+    }
+
+    // MARK: Capture
+
+    /// Closes the notch and any banner so they're out of the way, then runs `work` once the
+    /// close animation is done.
+    private func afterClearing(_ work: @escaping @MainActor (ScreenCapture) async -> Void) {
+        let needsWait = isExpanded || banner != nil
+        if isExpanded { close() }
+        if banner != nil { dismissBanner() }
+        Task { @MainActor in
+            if needsWait { try? await Task.sleep(nanoseconds: 400_000_000) }
+            await work(capture)
+        }
+    }
+
+    func captureScreen() { afterClearing { await $0.captureScreen() } }
+    func captureArea() { afterClearing { await $0.captureArea() } }
+
+    /// Starts a screen recording, or stops the one in progress.
+    func toggleRecording() {
+        if capture.isRecording { stopRecording() } else { afterClearing { await $0.startRecording() } }
+    }
+
+    func stopRecording() {
+        // Closed first, so the saved banner can show when the movie is ready.
+        if isExpanded { close() }
+        capture.stopRecording()
+    }
+
+    private static func toastText(for result: CaptureResult) -> String {
+        switch result.kind {
+        case .screenshot: return "Screenshot saved to \(result.fileURL?.deletingLastPathComponent().lastPathComponent ?? "your Mac")"
+        case .recording: return "Recording saved to \(result.fileURL?.deletingLastPathComponent().lastPathComponent ?? "your Mac")"
+        case .failure: return result.message ?? "Capture failed"
+        }
     }
 
     func dismissBanner() {

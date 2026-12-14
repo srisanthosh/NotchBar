@@ -1,14 +1,22 @@
 import AppKit
+import Combine
 
 /// Tidies the menu bar, like Hidden Bar or Bartender.
 ///
 /// It adds two items: a chevron and, just left of it, a thin divider. When tidy, the
-/// divider grows to 10,000 points wide, which pushes every icon to its left off the screen.
-/// Clicking the chevron shrinks it again. ⌘-drag an icon to the right of the divider to keep
-/// it visible.
+/// divider grows as wide as the widest screen, which pushes every icon to its left off the
+/// screen. Clicking the chevron shrinks it again. ⌘-drag an icon to the right of the divider
+/// to keep it visible.
 ///
 /// This matters most on notched Macs: when icons don't fit beside the notch, macOS silently
 /// hides the extra ones.
+///
+/// Memory: macOS 26 draws each status item again on every other display as an image the
+/// item's width, and it never frees those copies when displays sleep, wake or reconnect.
+/// A 10,000-point divider made each leaked copy several megabytes, which added up to
+/// gigabytes over a couple of weeks with an external display. So the divider is only as
+/// wide as it needs to be, and it shrinks while the displays sleep, when most of those
+/// changes happen, so any copy left behind then is tiny.
 @MainActor
 final class MenuBarOrganizer: NSObject, ObservableObject {
     static let shared = MenuBarOrganizer()
@@ -19,9 +27,19 @@ final class MenuBarOrganizer: NSObject, ObservableObject {
     private var chevron: NSStatusItem?
     private var divider: NSStatusItem?
     private var autoTidy: DispatchWorkItem?
+    /// True while the displays sleep and the divider is short for it.
+    private var parked = false
+    private var unpark: DispatchWorkItem?
+    /// When the displays first woke, so the icons are tidied within a few seconds of it.
+    private var wokeAt: Date?
+    private var observers: [NSObjectProtocol] = []
+    private var awakeSink: AnyCancellable?
 
     private static let enabledKey = "menuBarOrganizer"
-    private static let hiddenLength: CGFloat = 10_000
+    /// Wide enough to push every icon left of the divider off the widest screen, and no wider.
+    private static var hiddenLength: CGFloat {
+        (NSScreen.screens.map(\.frame.width).max() ?? 1_800) + 40
+    }
     private static let dividerLength: CGFloat = 13
     /// How long hidden icons stay out after you reveal them.
     private static let revealDuration: TimeInterval = 15
@@ -29,6 +47,31 @@ final class MenuBarOrganizer: NSObject, ObservableObject {
     override init() {
         isEnabled = UserDefaults.standard.bool(forKey: Self.enabledKey)
         super.init()
+        let workspace = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification] {
+            observers.append(workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.park() }
+            })
+        }
+        for name in [NSWorkspace.screensDidWakeNotification, NSWorkspace.didWakeNotification] {
+            observers.append(workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.scheduleUnpark(after: 2) }
+            })
+        }
+        // If a wake notification is missed, SystemActivity still notices someone using the Mac.
+        awakeSink = SystemActivity.shared.$isAwake.dropFirst().filter { $0 }.sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.scheduleUnpark(after: 2) }
+        }
+        // Displays coming and going after a wake push the return back a little, so the long
+        // divider isn't copied onto a display that's about to change again. A new display
+        // may also be wider than the divider.
+        observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+                                                                object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.parked { self.scheduleUnpark(after: 1) } else if self.divider != nil && !self.isShowingAll { self.tidy() }
+            }
+        })
     }
 
     func start() {
@@ -46,7 +89,8 @@ final class MenuBarOrganizer: NSObject, ObservableObject {
     /// Debug only: where the chevron and divider sit on screen.
     var debugSummary: String {
         func frame(_ item: NSStatusItem?) -> String { item?.button?.window.map { "\(Int($0.frame.minX))+\(Int($0.frame.width))" } ?? "none" }
-        return "enabled=\(isEnabled) showingAll=\(isShowingAll) chevron=\(frame(chevron)) divider=\(frame(divider))"
+        return "enabled=\(isEnabled) showingAll=\(isShowingAll) parked=\(parked) length=\(Int(divider?.length ?? 0)) "
+            + "chevron=\(frame(chevron)) divider=\(frame(divider))"
     }
 
     // MARK: Status items
@@ -80,6 +124,8 @@ final class MenuBarOrganizer: NSObject, ObservableObject {
 
     private func uninstall() {
         autoTidy?.cancel()
+        unpark?.cancel()
+        parked = false
         [chevron, divider].compactMap { $0 }.forEach(NSStatusBar.system.removeStatusItem)
         chevron = nil
         divider = nil
@@ -88,6 +134,8 @@ final class MenuBarOrganizer: NSObject, ObservableObject {
 
     private func showAll() {
         divider?.length = Self.dividerLength
+        parked = false
+        unpark?.cancel()
         isShowingAll = true
         updateChevron()
         autoTidy?.cancel()
@@ -98,9 +146,39 @@ final class MenuBarOrganizer: NSObject, ObservableObject {
 
     private func tidy() {
         autoTidy?.cancel()
-        divider?.length = Self.hiddenLength
         isShowingAll = false
+        if !parked { divider?.length = Self.hiddenLength }
         updateChevron()
+    }
+
+    // MARK: Display sleep
+
+    /// While nobody can see the menu bar, the divider goes short.
+    private func park() {
+        guard divider != nil, !parked else { return }
+        unpark?.cancel()
+        parked = true
+        wokeAt = nil
+        divider?.length = Self.dividerLength
+    }
+
+    private func scheduleUnpark(after delay: TimeInterval) {
+        guard parked else { return }
+        unpark?.cancel()
+        // However busy the displays are, the icons are tidied again within six seconds of waking.
+        let woke = wokeAt ?? Date()
+        wokeAt = woke
+        let wait = min(delay, max(0, 6 - Date().timeIntervalSince(woke)))
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.parked else { return }
+                self.parked = false
+                self.wokeAt = nil
+                if !self.isShowingAll { self.divider?.length = Self.hiddenLength }
+            }
+        }
+        unpark = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
     }
 
     private func updateChevron() {

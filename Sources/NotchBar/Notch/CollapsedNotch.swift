@@ -20,7 +20,10 @@ struct CollapsedNotch: View {
                     .frame(width: balanced ?? vm.leftWing)
                     .frame(maxWidth: vm.isHovering ? .infinity : nil, maxHeight: .infinity)
                     .contentShape(Rectangle())
-                    .onTapGesture { vm.open(timer.isActive ? .timer : .media) }
+                    .onTapGesture {
+                        // While recording, the red indicator is the stop button.
+                        if vm.capture.isRecording { vm.stopRecording() } else { vm.open(timer.isActive ? .timer : .media) }
+                    }
 
                 Color.black.opacity(0.001)
                     .frame(width: vm.geometry.notchWidth)
@@ -38,6 +41,7 @@ struct CollapsedNotch: View {
             .frame(height: vm.geometry.notchHeight)
             .animation(.spring(response: 0.4, dampingFraction: 0.75), value: playing)
             .animation(.spring(response: 0.35, dampingFraction: 0.72), value: vm.dictation.listening)
+            .animation(.spring(response: 0.35, dampingFraction: 0.72), value: vm.capture.isRecording)
 
             if let banner = vm.banner {
                 bannerView(banner)
@@ -49,7 +53,9 @@ struct CollapsedNotch: View {
     }
 
     @ViewBuilder private func leftWing(playing: Bool) -> some View {
-        if let source = vm.dictation.listening {
+        if let since = vm.capture.recordingSince {
+            RecordingWing(since: since).transition(.scale(scale: 0.5).combined(with: .opacity))
+        } else if let source = vm.dictation.listening {
             DictationWing(source: source).transition(.scale(scale: 0.5).combined(with: .opacity))
         } else if timer.isActive && vm.isEnabled(.timer) {
             TimerWing(timer: timer).transition(.scale(scale: 0.6).combined(with: .opacity))
@@ -79,6 +85,8 @@ struct CollapsedNotch: View {
         case .device(let event):
             DeviceBanner(event: event).id(event.name + (event.connected ? "+" : "-"))
                 .dismissable { vm.dismissBanner() }
+        case .capture(let result):
+            CaptureBanner(result: result) { vm.dismissBanner() }
         }
     }
 }

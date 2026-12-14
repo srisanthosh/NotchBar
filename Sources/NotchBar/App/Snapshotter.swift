@@ -189,6 +189,34 @@ enum Snapshotter {
         render("20-calendar", configure: expanded(.calendar))
         render("21-activity", configure: expanded(.activity))
         render("22-camera") { $0.isExpanded = true; $0.tab = .home; $0.toggleCamera() }
+
+        // Capture
+        let screenshotURL = URL(fileURLWithPath: "/Users/you/Desktop/Screenshot 2026-12-14 at 16.41.07.png")
+        let movieURL = URL(fileURLWithPath: "/Users/you/Desktop/Screen Recording 2026-12-14 at 16.41.07.mov")
+        let thumbnail = sampleScreenThumbnail()
+        render("23-recording-collapsed") { $0.capture.setPreview(recordingSince: now.addingTimeInterval(-83)) }
+        render("23b-recording-expanded") { $0.capture.setPreview(recordingSince: now.addingTimeInterval(-83)); $0.isExpanded = true; $0.tab = .home }
+        render("24-banner-screenshot") { $0.show(.capture(CaptureResult(kind: .screenshot, fileURL: screenshotURL, thumbnail: thumbnail))) }
+        render("24b-banner-recording") { $0.show(.capture(CaptureResult(kind: .recording, fileURL: movieURL, thumbnail: thumbnail, duration: 83))) }
+        render("24c-banner-recording-while-recording") {
+            $0.capture.setPreview(recordingSince: now.addingTimeInterval(-5))
+            $0.show(.capture(CaptureResult(kind: .screenshot, fileURL: screenshotURL, thumbnail: thumbnail)))
+        }
+        render("24d-banner-capture-permission") { $0.show(.capture(.failure(CaptureResult.permissionMessage, needsPermission: true))) }
+        render("24e-banner-capture-failed") { $0.show(.capture(.failure("Couldn't save the screenshot. Check the save folder."))) }
+    }
+
+    /// A stand-in for a screenshot's thumbnail: a wallpaper with a window on it.
+    private static func sampleScreenThumbnail() -> NSImage {
+        NSImage(size: NSSize(width: 160, height: 100), flipped: false) { rect in
+            NSGradient(colors: [NSColor(srgbRed: 0.2, green: 0.45, blue: 0.85, alpha: 1),
+                                NSColor(srgbRed: 0.55, green: 0.3, blue: 0.8, alpha: 1)])?.draw(in: rect, angle: -30)
+            NSColor(white: 0.97, alpha: 0.95).setFill()
+            NSBezierPath(roundedRect: NSRect(x: 24, y: 18, width: 100, height: 62), xRadius: 5, yRadius: 5).fill()
+            NSColor(white: 0.8, alpha: 1).setFill()
+            NSBezierPath(rect: NSRect(x: 24, y: 70, width: 100, height: 10)).fill()
+            return true
+        }
     }
 
     private static func sampleArtwork() -> NSImage {

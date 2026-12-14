@@ -14,6 +14,9 @@ enum NotchBarMain {
             AppIconArt.writeIconset(to: i + 1 < arguments.count ? arguments[i + 1] : "AppIcon.iconset")
             return
         }
+        if arguments.contains("--selftest") {
+            exit(SelfTest.run())
+        }
         if arguments.contains("--usage") {
             Snapshotter.printUsage()
             return

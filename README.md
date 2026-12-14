@@ -16,7 +16,7 @@ Native SwiftUI, no dependencies, and almost no battery.
 ![SwiftUI](https://img.shields.io/badge/UI-SwiftUI-0A84FF)
 ![Dependencies: none](https://img.shields.io/badge/dependencies-none-30D158)
 ![CPU at rest: 0.1%](https://img.shields.io/badge/CPU%20at%20rest-0.1%25-30D158)
-![App size: 4.5 MB](https://img.shields.io/badge/app%20size-4.5%20MB-8E8E93)
+![App size: 5.6 MB](https://img.shields.io/badge/app%20size-5.6%20MB-8E8E93)
 [![License: GPL v3](https://img.shields.io/badge/license-GPL%20v3-blue)](LICENSE)
 
 <img src="docs/screenshots/00-home.png" width="860" alt="The open notch showing Home: now playing, a month calendar, weather, upcoming meetings, Claude usage and a quick timer">
@@ -34,7 +34,7 @@ The notch is dead space on every modern MacBook. NotchBar puts it to work withou
 - **Glanceable.** The closed notch grows only as far as its content: a few waves when music plays, a Claude logo, a countdown.
 - **One click away.** Hover for a small grow and a trackpad haptic. Click to open. Move away and it closes.
 - **Native.** Spring animations, SF Symbols, system materials and haptics. No web views, no Electron.
-- **Light.** 0.1% CPU at rest and 52 MB of memory, measured on the finished build. See [Performance](#performance).
+- **Light.** 0.1% CPU at rest and about 63 MB of memory, measured on the finished build. See [Performance](#performance).
 - **Private.** Nothing leaves your Mac unless you turn on weather. NotchBar never reads passwords or tokens, and the camera is only on while you look at it.
 
 ## Features
@@ -90,7 +90,7 @@ Banners drop from the notch for a moment, then tuck back in.
 </td><td><img src="docs/screenshots/21-activity.png" alt="Activity tab with CPU and memory rings, network and disk rates, and the top processes"></td></tr>
 <tr><td>
 
-**Clipboard.** Your last 60 copies: text, links, images and files. Click to copy again, or paste, pin or delete, and **Clear** the whole history. Press <kbd>⌃</kbd><kbd>⌘</kbd><kbd>V</kbd> anywhere to open it. Password managers and concealed items are skipped.
+**Clipboard.** Your last 60 copies: text, links, images and files, kept exactly as you copied them, with formatting and full-size images. Click to copy again, or paste, pin or delete, and **Clear** the whole history. Press <kbd>⌃</kbd><kbd>⌘</kbd><kbd>V</kbd> anywhere to open it. Password managers and concealed items are skipped.
 
 </td><td><img src="docs/screenshots/19-clipboard.png" alt="Clipboard tab with text, link and image cards and a Clear button"></td></tr>
 <tr><td>
@@ -169,6 +169,20 @@ Without it the app is signed ad hoc, and macOS treats every build as a new app. 
 
 </details>
 
+### Screenshots and screen recording
+
+| | |
+|:--:|:--:|
+| <img src="docs/screenshots/23-recording-collapsed.png" width="360" alt="Red recording dot and elapsed time left of the notch"><br>**Recording** shows a red dot and the time. | <img src="docs/screenshots/24-banner-screenshot.png" width="420" alt="Screenshot Saved banner with a thumbnail, Copy and Show in Finder"><br>**Saved** with Copy and Show in Finder. |
+
+**One button for capturing.** Click the capture button left of the camera button for **Capture Screen**, **Capture Area** and **Record Screen** (macOS 15 or later).
+
+- Screenshots and recordings leave NotchBar itself out, and are saved where macOS saves screenshots (the Desktop unless you changed it) as `Screenshot 2026-12-14 at 16.41.07.png` and `Screen Recording 2026-12-14 at 16.41.07.mov`.
+- **Capture Area** hands over to the system picker: drag a rectangle, or press <kbd>Space</kbd> to pick a window.
+- Recording is 30 fps with system audio and no microphone, written to disk by macOS, so NotchBar spends almost nothing while it runs. A red dot and a clock sit left of the camera. Click them, or the red button, to stop. Stopping from macOS's own menu bar indicator works too.
+- A banner shows the result with **Copy** and **Show in Finder**.
+- Nothing runs, and nothing is asked, until you click.
+
 ### Permissions, only when you need them
 
 Nothing is asked for at launch. Each permission comes up the first time you use the feature that needs it.
@@ -180,6 +194,7 @@ Nothing is asked for at launch. Each permission comes up the first time you use 
 | Calendar tab and Up Next | Calendars | When you click **Allow** in the tab |
 | Weather | Location | When you click **Show Weather** |
 | Camera glance | Camera | The first time you click the camera button |
+| Screenshots and screen recording | Screen & System Audio Recording | The first time you capture |
 | Artist, artwork and progress from Chrome or Safari | **Allow JavaScript from Apple Events**, a browser setting | You turn it on yourself: Chrome's **View > Developer** menu, or Safari's **Develop** menu |
 
 Detecting which app is playing, dictation and headphones need no permission at all.
@@ -241,9 +256,12 @@ NotchBar is built to run all day on battery. These numbers are from the finished
 | CPU at rest, over 60 seconds | **0.1%** |
 | CPU with the notch open on Home | **0.0%** |
 | Wakeups at rest | **10 per minute** |
-| Memory footprint | **52 MB** |
+| Memory footprint | **63 MB** |
+| Peak memory at launch | **64 MB** |
 | Launch | **0.15 s** |
-| App size | **4.5 MB** |
+| App size | **5.6 MB** |
+
+With an external display, macOS 26 can keep old copies of menu bar items in memory, and each copy is as wide as its item. **Tidy Menu Bar Icons** keeps its divider only as wide as your widest screen, and shrinks it while the displays sleep, so any copies left behind are small.
 
 Measure it yourself:
 
@@ -314,6 +332,7 @@ flowchart LR
 - **Stays on your Mac.** Everything NotchBar reads stays on your Mac. The only network request is weather, once you turn it on, and the location it sends is rounded to about a kilometre.
 - **No content.** NotchBar sees that an app uses the microphone, never what it hears.
 - **Camera.** The camera runs only while the camera glance is on screen. Nothing is recorded or saved.
+- **Screen capture.** The screen is captured only when you click Capture or Record, and saved only to your own screenshot folder.
 - **No secrets.** NotchBar never reads passwords, tokens or keychain items.
 - **Clipboard.** Concealed items and password managers are skipped.
 
@@ -413,6 +432,7 @@ Sources/NotchBar/
     Calendar/   EventKit store, calendar panel, meeting reminders and snooze
     Activity/   CPU, memory, network, disk and top processes, sampled while visible
     Camera/     The camera glance, running only while it's visible
+    Capture/    Screenshots and screen recording with ScreenCaptureKit, started only by a click
     Weather/    Opt-in weather from Open-Meteo
     MenuBar/    The menu bar organizer
     Dictation/  Shows dictation apps like Handy while they listen
@@ -433,6 +453,7 @@ Each feature has the same shape. A `@MainActor` `ObservableObject` owns the stat
 - [x] Headphones, dictation, volume and brightness banners
 - [x] Activity monitor
 - [x] Camera glance
+- [x] Screenshots and screen recording
 - [ ] Notifications in the notch
 - [ ] More Live Activities
 - [ ] A <kbd>⌘</kbd><kbd>K</kbd> command palette

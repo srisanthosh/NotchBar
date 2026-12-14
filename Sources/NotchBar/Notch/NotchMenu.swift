@@ -5,7 +5,7 @@ import ServiceManagement
 @MainActor
 enum NotchMenu {
     /// A menu item that runs a closure.
-    private final class Item: NSMenuItem {
+    final class Item: NSMenuItem {
         private var handler: (() -> Void)?
 
         convenience init(_ title: String, checked: Bool = false, enabled: Bool = true, handler: @escaping () -> Void) {

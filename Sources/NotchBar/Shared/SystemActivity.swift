@@ -23,6 +23,19 @@ final class SystemActivity: ObservableObject {
         let distributed = DistributedNotificationCenter.default()
         observe(distributed, Notification.Name("com.apple.screenIsLocked")) { $0.locked = true }
         observe(distributed, Notification.Name("com.apple.screenIsUnlocked")) { $0.locked = false }
+        // A missed wake or unlock would leave everything paused, the clipboard history
+        // included, until NotchBar restarts. Someone switching apps is clearly using the Mac,
+        // so the state is checked against the system's own then.
+        observe(workspace, NSWorkspace.didActivateApplicationNotification) { $0.recheck() }
+    }
+
+    /// Reads the lock and display state from the system instead of from notifications.
+    func recheck() {
+        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+        locked = (session?["CGSSessionScreenIsLocked"] as? NSNumber)?.boolValue ?? false
+        displaysAsleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0
+        let awake = !displaysAsleep && !locked
+        if awake != isAwake { isAwake = awake }
     }
 
     private func observe(_ center: NotificationCenter, _ name: Notification.Name, _ change: @escaping (SystemActivity) -> Void) {
@@ -53,8 +66,11 @@ final class EfficientTimer {
         self.interval = interval
         self.tolerance = tolerance ?? interval * 0.25
         self.action = action
-        awakeObserver = SystemActivity.shared.$isAwake.dropFirst().sink { [weak self] _ in
-            MainActor.assumeIsolated { self?.update() }
+        // A @Published sink runs before the property changes, so the new value is passed in.
+        // Reading `isAwake` here instead got the old one, which stopped every timer on wake
+        // and ran it while asleep: the clipboard history stopped recording after each wake.
+        awakeObserver = SystemActivity.shared.$isAwake.dropFirst().sink { [weak self] awake in
+            MainActor.assumeIsolated { self?.update(awake: awake) }
         }
     }
 
@@ -63,8 +79,8 @@ final class EfficientTimer {
     func start() { wanted = true; update() }
     func stop() { wanted = false; update() }
 
-    private func update() {
-        let shouldRun = wanted && SystemActivity.shared.isAwake
+    private func update(awake: Bool? = nil) {
+        let shouldRun = wanted && (awake ?? SystemActivity.shared.isAwake)
         if shouldRun, timer == nil {
             let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.action() }

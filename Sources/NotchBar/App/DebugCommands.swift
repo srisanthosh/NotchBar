@@ -8,8 +8,9 @@ import ApplicationServices
 /// `com.local.notchbar.debug` with one of these as its object:
 /// `open:<tab>` (home, media, claude, timer, clipboard, calendar, activity), `media`, `claude`, `timer`,
 /// `clipboard`, `calendar`, `activity`, `camera` (toggles the camera glance), `close`, `peek`, `volume`,
-/// `brightness`, `timer5s`, `toggle` (play/pause), `dismiss`, `hover`, `shot:<path.png>` to save the window, or
-/// `state:<path.json>` to save what the notch currently shows, or `axtabs:<path.txt>` to dump
+/// `brightness`, `sleep`/`wake` (pretend the displays slept or woke), `timer5s`, `toggle` (play/pause), `dismiss`, `hover`, `shot:<path.png>` to save the window, or
+/// `state:<path.json>` to save what the notch currently shows, `capture:screen`, `capture:area` and
+/// `record` (starts or stops a screen recording; these need Screen Recording access), or `axtabs:<path.txt>` to dump
 /// how Chrome describes its YouTube tabs to Accessibility.
 /// See `scripts/debug.sh`.
 @MainActor
@@ -38,12 +39,19 @@ enum DebugCommands {
         case "activity": vm.open(.activity)
         case "close": vm.close()
         case "camera": vm.toggleCamera()
+        case "capture:screen": vm.captureScreen()
+        case "capture:area": vm.captureArea()
+        case "record": vm.toggleRecording()
         case "peek": vm.show(.nowPlaying)
         case "volume": vm.show(.hud(HUDState(kind: .volume, value: audio.volume, muted: audio.isMuted)))
         case "brightness": vm.show(.hud(HUDState(kind: .brightness, value: vm.hudService.brightness.brightness ?? 0.5, muted: false)))
         case "timer5s": vm.timer.start(seconds: 5)
         case "toggle": vm.media.togglePlayPause()
         case "menubar": MenuBarOrganizer.shared.toggle()
+        // Pretend the displays slept or woke, inside NotchBar only.
+        case "sleep": NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.screensDidSleepNotification, object: NSWorkspace.shared)
+        case "recheck": SystemActivity.shared.recheck()
+        case "wake": NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.screensDidWakeNotification, object: NSWorkspace.shared)
         case "airpods":
             vm.show(.device(DeviceEvent(name: "AirPods Pro", symbol: "airpodspro", connected: true,
                                         battery: [.init(label: "L", percent: 82), .init(label: "R", percent: 79), .init(label: "Case", percent: 45)], volume: 0.5)))
@@ -77,6 +85,7 @@ enum DebugCommands {
                 "claudeSession": "\(Int((vm.usage.sessionFraction * 100).rounded()))% real=\(vm.usage.sessionIsReal) "
                     + "resets=\(vm.usage.sessionResetsAt.map { $0.formatted(date: .omitted, time: .shortened) } ?? "-") "
                     + "cost=\(Int(vm.usage.snapshot.sessionCost)) cal=\(vm.usage.calibration.map { "\(Int($0.costPerPercent))/% manual=\($0.manual)" } ?? "none")",
+                "capture": vm.capture.debugSummary,
                 "hovering": vm.isHovering,
                 "notch": "\(Int(vm.geometry.notchWidth))x\(Int(vm.geometry.notchHeight))",
                 "activity": String(format: "cpu=%.0f%% mem=%.0f%% sample=%.1fms", vm.activity.sample.cpu * 100,
@@ -85,6 +94,7 @@ enum DebugCommands {
                 "expanded": vm.isExpanded,
                 "accessibility": AXIsProcessTrusted(),
                 "menuBar": MenuBarOrganizer.shared.debugSummary,
+                "clipboard": vm.clipboard.debugSummary,
                 "chromeAudibleTabs": NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome").first
                     .flatMap { AudibleTabs.titles(pid: $0.processIdentifier) } ?? ["unknown"],
             ]
