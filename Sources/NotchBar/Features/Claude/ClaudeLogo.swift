@@ -28,7 +28,7 @@ struct ClaudeLogo: View {
     }
 }
 
-/// The logo beside the notch. A thin ring shows session usage. The spark spins while
+/// The logo beside the notch. A thin ring shows session usage, or the spend limit. The spark spins while
 /// Claude Code is working and pulses amber while it waits for you.
 ///
 /// The spark is a Core Animation layer with repeating animations, so the window server runs
@@ -44,8 +44,8 @@ struct LiveClaudeLogo: View {
         ZStack {
             Circle().stroke(.white.opacity(0.12), lineWidth: 2)
             Circle()
-                .trim(from: 0, to: max(0.001, usage.sessionFraction))
-                .stroke(usageColor(usage.sessionFraction), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .trim(from: 0, to: max(0.001, usage.ringFraction))
+                .stroke(usageColor(usage.ringFraction), style: StrokeStyle(lineWidth: 2, lineCap: .round))
                 .rotationEffect(.degrees(-90))
             if Snapshotter.isRendering {
                 // Image renders can't draw AppKit layers, so snapshots get the still shape.

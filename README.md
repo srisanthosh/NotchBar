@@ -80,6 +80,11 @@ Banners drop from the notch for a moment, then tuck back in.
 </td><td><img src="docs/screenshots/13-claude-live.png" alt="Claude tab with a 58% session ring, weekly bars and an activity chart"></td></tr>
 <tr><td>
 
+**Monthly spend limits.** On plans billed in dollars, such as a Team or Enterprise seat with a monthly limit, the ring shows dollars used of your limit. A pace bar marks where an even spend would be by now, with what's left per day, and a chart shows daily spend. See [Spend limits](#spend-limits).
+
+</td><td><img src="docs/screenshots/15b-claude-spend.png" alt="Claude tab showing $1,240 of a $4,000 monthly limit, a pace bar and a daily spend chart"></td></tr>
+<tr><td>
+
 **Calendar.** The month at a glance and your next events, without the meetings you declined or that were canceled. Teams, Zoom, Meet and Webex links get a **Join** button. Click an event to open it in Calendar, or right-click for **Remind Me** and **Hide from Up Next**.
 
 </td><td><img src="docs/screenshots/20-calendar.png" alt="Calendar tab with a month grid and upcoming events"></td></tr>
@@ -216,6 +221,7 @@ Connecting adds two small scripts to `~/.claude/settings.json`, and saves a back
 | Spinner starts and stops the moment Claude does | ✅ | ✅ |
 | Amber pulse when Claude needs your approval | ✅ | ✅ |
 | Real 5-hour and weekly limit percentages | ✅ | Last reading from Terminal |
+| Real spend limit in dollars, where Claude Code reports one | ✅ | Last reading from Terminal, plus this Mac's spend since |
 | Estimated session usage, calibrated to your plan | ✅ | ✅ with **Match Claude** |
 
 Why the difference? Claude Code reports plan limits only to its status line, and only the terminal version runs a status line. The Claude apps read your limits from Anthropic with your sign-in, which NotchBar never touches. The activity hooks run everywhere.
@@ -225,6 +231,18 @@ Why the difference? Claude Code reports plan limits only to its status line, and
 **Only use the desktop app or VS Code?** Click **Match Claude** in the Claude tab footer (or **… > Match Claude's Usage…**) and type in the two numbers from Claude's **Account & Usage** window: the Session (5hr) percentage and its reset time. That's all the estimate needs.
 
 Estimates drift when you also use Claude elsewhere, such as claude.ai or another Mac, because NotchBar only sees this Mac's Claude Code. That use counts toward the same limit and can start a window earlier. Match again, or use `claude` in Terminal, to line it back up.
+
+### Spend limits
+
+Some plans have a dollar limit instead of a 5-hour session, shown in Claude's **Settings › Usage** as "You've used $X of your $Y monthly limit." NotchBar follows it in one of three ways, best first:
+
+1. **From Claude Code.** When `claude` in Terminal reports a spend limit (`rate_limits.spend_limit`), NotchBar switches to it on its own and shows **From Claude Code**.
+2. **Matched.** Click **Match Claude** in the Claude tab footer (or **… > Match Claude's Spend…**) and type in the dollars used, the limit and the reset day. If the session dialog opens, choose **My Plan Has a Dollar Limit…**.
+3. **Estimated.** Choose **… > Claude Plan Limit > Spend Limit (Dollars)**. NotchBar adds up this Mac's Claude Code replies at Anthropic's API list prices, from the 1st of the month.
+
+After a reading or a match, NotchBar adds what Claude Code on this Mac spends after it, at list price. Chat and other computers aren't counted until you match again. Your organization's own rates can differ from list price, so treat the figures as a guide and match now and then. Claude's months run on UTC, so a monthly limit resets at midnight UTC on the 1st.
+
+**… > Claude Plan Limit** switches between **Automatic** (the default), **Five-Hour Session** and **Spend Limit (Dollars)**. Automatic picks the spend limit once Claude reports one or you match one, and the session otherwise.
 
 <details>
 <summary><b>I already have my own status line</b></summary>
@@ -346,6 +364,13 @@ Yes, if the footer doesn't offer **Connect Claude Code**. "est." means the numbe
 </details>
 
 <details>
+<summary><b>My plan has a monthly dollar limit, not a 5-hour session.</b></summary>
+
+Choose **… > Claude Plan Limit > Spend Limit (Dollars)**, then click **Match Claude** and type in what **Settings › Usage** shows. See [Spend limits](#spend-limits).
+
+</details>
+
+<details>
 <summary><b>NotchBar's percentage differs from the Claude app's.</b></summary>
 
 The Claude app shows your exact usage across everything: Claude Code, claude.ai and other devices. NotchBar estimates from this Mac's Claude Code transcripts. Click **Match Claude** to line the two up. A terminal `claude` reading does the same on its own.
@@ -394,7 +419,7 @@ swift build -c release && .build/release/NotchBar --snapshot ./snapshots
 Regenerate the README screenshots from those snapshots:
 
 ```bash
-swift scripts/crop-screenshots.swift ./snapshots docs/screenshots 00-home 09-media 13-claude-live
+swift scripts/crop-screenshots.swift ./snapshots docs/screenshots 00-home 09-media 13-claude-live 15b-claude-spend
 ```
 
 Print the usage NotchBar reads from your transcripts:

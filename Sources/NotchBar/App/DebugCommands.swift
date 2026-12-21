@@ -65,6 +65,17 @@ enum DebugCommands {
         case "dismiss": vm.dismissBanner()
         case "hover": withAnimation { vm.isHovering.toggle() }
         case "matchprompt": UsageMatchPrompt.run(usage: vm.usage, vm: vm)
+        case "spendprompt": UsageMatchPrompt.runSpend(usage: vm.usage, vm: vm)
+        case "forgetspend": vm.usage.forgetSpendMatch()
+        case _ where command.hasPrefix("plan:"):
+            // plan:auto, plan:session or plan:spend.
+            if let plan = LimitPlan(rawValue: String(command.dropFirst(5))) { vm.usage.plan = plan }
+        case _ where command.hasPrefix("spendmatch:"):
+            // spendmatch:<used>:<limit>, resetting at the next UTC month, like Match Claude's Spend.
+            let parts = command.split(separator: ":").compactMap { Double($0) }
+            if parts.count == 2 {
+                vm.usage.matchSpend(used: parts[0], limit: parts[1], resetsAt: SpendPeriod.monthly.defaultReset(after: Date()))
+            }
         case _ where command.hasPrefix("match:"):
             // match:<percent>:<seconds until reset>, the same as typing them into Match Claude's Usage.
             let parts = command.split(separator: ":").compactMap { Double($0) }
@@ -85,6 +96,12 @@ enum DebugCommands {
                 "claudeSession": "\(Int((vm.usage.sessionFraction * 100).rounded()))% real=\(vm.usage.sessionIsReal) "
                     + "resets=\(vm.usage.sessionResetsAt.map { $0.formatted(date: .omitted, time: .shortened) } ?? "-") "
                     + "cost=\(Int(vm.usage.snapshot.sessionCost)) cal=\(vm.usage.calibration.map { "\(Int($0.costPerPercent))/% manual=\($0.manual)" } ?? "none")",
+                "claudeSpend": "plan=\(vm.usage.plan.rawValue) shows=\(vm.usage.showsSpend) "
+                    + (vm.usage.spendStatus.map { s in
+                        "spent=\(formatUSD(s.spent)) limit=\(s.limit.map { formatUSD($0) } ?? "-") source=\(s.source) "
+                            + "resets=\(s.resetsAt.formatted(date: .abbreviated, time: .omitted)) mac=\(formatUSD(vm.usage.snapshot.periodUSD)) "
+                            + "sinceAnchor=\(formatUSD(vm.usage.snapshot.sinceAnchorUSD))"
+                    } ?? "off"),
                 "capture": vm.capture.debugSummary,
                 "hovering": vm.isHovering,
                 "notch": "\(Int(vm.geometry.notchWidth))x\(Int(vm.geometry.notchHeight))",

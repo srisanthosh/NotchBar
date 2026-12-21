@@ -9,7 +9,14 @@ import Combine
 final class ClaudeUsageStore: ObservableObject {
     @Published private(set) var snapshot = UsageSnapshot()
     /// The last limits Claude Code reported, which may be from a window that has since reset.
-    @Published private(set) var limits: RealLimits? { didSet { scheduleExpiry(); calibrateFromLimits() } }
+    @Published private(set) var limits: RealLimits? {
+        didSet {
+            scheduleExpiry()
+            calibrateFromLimits()
+            // A new spend reading is a new anchor, so the dollars since it are counted again.
+            if isStarted, tracksSpend, oldValue?.spend != limits?.spend || oldValue?.updatedAt != limits?.updatedAt { scan(files: []) }
+        }
+    }
     /// What a percent of the session limit costs, learned from a real reading. Without it the
     /// estimate has no scale to go on.
     @Published private(set) var calibration: UsageCalibration? {
@@ -26,6 +33,18 @@ final class ClaudeUsageStore: ObservableObject {
     @Published private(set) var hasHooks = false
     @Published var sessionLimit: SessionLimit {
         didSet { UserDefaults.standard.set(sessionLimit.rawValue, forKey: "sessionLimit") }
+    }
+    /// Whether the notch follows a five-hour session or a spend limit.
+    @Published var plan: LimitPlan {
+        didSet {
+            UserDefaults.standard.set(plan.rawValue, forKey: "limitPlan")
+            scheduleExpiry()
+            if isStarted { scan(files: nil) }
+        }
+    }
+    /// Dollar numbers typed in from Claude's usage page.
+    @Published private(set) var spendMatch: SpendMatch? {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(spendMatch), forKey: "spendMatch") }
     }
 
     private let scanner = TranscriptScanner()
@@ -49,13 +68,18 @@ final class ClaudeUsageStore: ObservableObject {
 
     init() {
         sessionLimit = SessionLimit(rawValue: UserDefaults.standard.string(forKey: "sessionLimit") ?? "") ?? .peak
+        plan = LimitPlan(rawValue: UserDefaults.standard.string(forKey: "limitPlan") ?? "") ?? .auto
         calibration = UserDefaults.standard.data(forKey: "usageCalibration")
             .flatMap { try? JSONDecoder().decode(UsageCalibration.self, from: $0) }
+        spendMatch = UserDefaults.standard.data(forKey: "spendMatch")
+            .flatMap { try? JSONDecoder().decode(SpendMatch.self, from: $0) }
     }
 
     /// Sample data for snapshot rendering.
-    init(preview snapshot: UsageSnapshot, limits: RealLimits?, activity: ClaudeActivity = .idle) {
+    init(preview snapshot: UsageSnapshot, limits: RealLimits?, activity: ClaudeActivity = .idle, spendMatch: SpendMatch? = nil) {
         sessionLimit = .peak
+        plan = .auto
+        self.spendMatch = spendMatch
         self.snapshot = snapshot
         self.limits = limits
         self.activity = activity
@@ -92,17 +116,112 @@ final class ClaudeUsageStore: ObservableObject {
 
     private static func isCurrent(_ window: LimitWindow) -> Bool { window.resetsAt.map { $0 > Date() } ?? true }
 
-    /// Refreshes the views the moment a reported window resets.
+    /// Refreshes the views the moment a reported window resets, or a spend period rolls over.
     private func scheduleExpiry() {
         expiryTimer?.invalidate()
-        let resets = ([limits?.session].compactMap { $0 } + (limits?.weekly ?? [])).compactMap(\.resetsAt).filter { $0 > Date() }
+        var resets = ([limits?.session].compactMap { $0 } + (limits?.weekly ?? [])).compactMap(\.resetsAt)
+        if tracksSpend { resets.append(spendPeriod().request.resetsAt) }
+        resets = resets.filter { $0 > Date() }
         guard let next = resets.min() else { return }
         let timer = Timer(fire: next.addingTimeInterval(1), interval: 0, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.objectWillChange.send(); self?.scheduleExpiry() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.objectWillChange.send()
+                self.scheduleExpiry()
+                if self.tracksSpend { self.scan(files: []) }
+            }
         }
         timer.tolerance = 10
         RunLoop.main.add(timer, forMode: .common)
         expiryTimer = timer
+    }
+
+    // MARK: Spend limits
+
+    /// The notch shows a spend limit instead of the session.
+    var showsSpend: Bool {
+        switch plan {
+        case .session: return false
+        case .spend: return true
+        // A live session reading means a session plan; a spend reading or match, a spend plan.
+        case .auto: return currentSession == nil && (limits?.spend != nil || spendMatch != nil)
+        }
+    }
+
+    /// Spend is totalled in dollars: shown in place of the session, or beside a live one.
+    var tracksSpend: Bool { showsSpend || (plan != .session && limits?.spend != nil) }
+
+    /// What the ring beside the notch and on Home fills to.
+    var ringFraction: Double { showsSpend ? (spendStatus?.fraction ?? 0) : sessionFraction }
+
+    private struct SpendAnchor {
+        var used: Double
+        var limit: Double?
+        var period: SpendPeriod
+        var resetsAt: Date
+        var at: Date
+        var source: SpendSource
+    }
+
+    /// The newest of Claude Code's spend reading and the numbers you typed in.
+    private var spendAnchor: SpendAnchor? {
+        var anchors: [SpendAnchor] = []
+        if let reading = limits?.spend, let used = reading.spent, let at = limits?.updatedAt {
+            let period = reading.spendPeriod
+            anchors.append(SpendAnchor(used: used, limit: reading.limitUSD ?? spendMatch?.limitUSD, period: period,
+                                       resetsAt: reading.resetsAt ?? period.defaultReset(after: at), at: at, source: .claudeCode(at)))
+        }
+        if let m = spendMatch {
+            anchors.append(SpendAnchor(used: m.usedUSD, limit: m.limitUSD, period: m.period, resetsAt: m.resetsAt,
+                                       at: m.at, source: .matched(m.at)))
+        }
+        return anchors.max { $0.at < $1.at }
+    }
+
+    /// The spend period running now, what the anchor says was spent in it, and the limit.
+    private func spendPeriod(now: Date = Date()) -> (request: TranscriptScanner.SpendRequest, base: Double?, limit: Double?,
+                                                      period: SpendPeriod, source: SpendSource) {
+        guard let a = spendAnchor else {
+            let reset = SpendPeriod.monthly.defaultReset(after: now)
+            return (.init(periodStart: SpendPeriod.monthly.start(endingAt: reset), resetsAt: reset, anchorAt: nil),
+                    nil, nil, .monthly, .estimate)
+        }
+        var reset = a.resetsAt
+        var start = a.period.start(endingAt: reset)
+        if now < reset {
+            return (.init(periodStart: start, resetsAt: reset, anchorAt: max(a.at, start)), a.used, a.limit, a.period, a.source)
+        }
+        // The period the reading was for is over. The limit carries on; the spend starts again.
+        var steps = 0
+        while reset <= now, steps < 400 { start = reset; reset = a.period.next(after: reset); steps += 1 }
+        return (.init(periodStart: start, resetsAt: reset, anchorAt: nil), nil, a.limit, a.period, .estimate)
+    }
+
+    /// The spend limit as the notch shows it, or nil while no spend limit is followed.
+    var spendStatus: SpendStatus? {
+        guard tracksSpend else { return nil }
+        let p = spendPeriod()
+        let snap = snapshot
+        // Totals from a scan for another anchor would count the same spend twice.
+        let fresh = snap.spendPeriodStart == p.request.periodStart && snap.spendAnchorAt == p.request.anchorAt
+        let spent: Double
+        if let base = p.base { spent = base + (fresh ? snap.sinceAnchorUSD : 0) }
+        else { spent = fresh ? snap.periodUSD : 0 }
+        return SpendStatus(spent: spent, limit: p.limit, period: p.period, periodStart: p.request.periodStart,
+                           resetsAt: p.request.resetsAt, source: p.source)
+    }
+
+    /// Takes the dollar numbers Claude's usage page shows.
+    func matchSpend(used: Double, limit: Double, resetsAt: Date, period: SpendPeriod = .monthly) {
+        spendMatch = SpendMatch(usedUSD: used, limitUSD: limit, period: period, resetsAt: resetsAt, at: Date())
+        scheduleExpiry()
+        if isStarted { scan(files: nil) }
+    }
+
+    func forgetSpendMatch() {
+        spendMatch = nil
+        scheduleExpiry()
+        if isStarted { scan(files: []) }
     }
 
     var sessionFraction: Double {
@@ -228,9 +347,10 @@ final class ClaudeUsageStore: ObservableObject {
         pendingCalibration = nil
         if request != nil { pendingMatchDone = nil }
         let anchor = anchor
+        let spend = tracksSpend ? spendPeriod().request : nil
         let oldScale = calibration?.costPerPercent ?? 0
         queue.async { [scanner] in
-            var result = scanner.update(files: files, now: Date(), anchor: anchor)
+            var result = scanner.update(files: files, now: Date(), anchor: anchor, spend: spend)
             var learned: UsageCalibration?
             if var request {
                 let cost = scanner.cost(from: request.windowStart, to: request.at)
@@ -240,7 +360,7 @@ final class ClaudeUsageStore: ObservableObject {
                 if request.costPerPercent > 0 {
                     learned = request
                     if request.windowStart > anchor ?? .distantPast {
-                        result = scanner.update(files: [], now: Date(), anchor: request.windowStart)
+                        result = scanner.update(files: [], now: Date(), anchor: request.windowStart, spend: spend)
                     }
                 }
             }

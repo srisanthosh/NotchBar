@@ -105,16 +105,26 @@ enum ClaudeCodeIntegration {
         let windows = object["rate_limits"] as? [String: Any] ?? object
         var session: LimitWindow?
         var weekly: [LimitWindow] = []
+        var spend: SpendWindow?
+        func number(_ w: [String: Any], _ key: String) -> Double? { (w[key] as? NSNumber)?.doubleValue }
         for (key, value) in windows {
+            // A spend limit may come with dollars, a percentage or both.
+            if key == "spend_limit", let w = value as? [String: Any] {
+                let window = SpendWindow(usedUSD: number(w, "used_usd"), limitUSD: number(w, "limit_usd"),
+                                         percent: number(w, "used_percentage"), period: w["period"] as? String ?? "monthly",
+                                         resetsAt: number(w, "resets_at").map(Date.init(timeIntervalSince1970:)))
+                if window.spent != nil { spend = window }
+                continue
+            }
             guard let w = value as? [String: Any], let percent = (w["used_percentage"] as? NSNumber)?.doubleValue else { continue }
             let reset = (w["resets_at"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
             let window = LimitWindow(key: key, label: label(forWindow: key), percent: percent, resetsAt: reset)
             if key == "five_hour" { session = window } else if key.hasPrefix("seven_day") { weekly.append(window) }
         }
         weekly.sort { ($0.key == "seven_day" ? "" : $0.key) < ($1.key == "seven_day" ? "" : $1.key) }
-        guard session != nil || !weekly.isEmpty else { return nil }
+        guard session != nil || !weekly.isEmpty || spend != nil else { return nil }
         let updated = (object["updated_at"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) } ?? .distantPast
-        return RealLimits(session: session, weekly: weekly, updatedAt: updated)
+        return RealLimits(session: session, weekly: weekly, spend: spend, updatedAt: updated)
     }
 
     struct SessionMarker { let state: ClaudeActivity; let since: Date }
@@ -160,7 +170,11 @@ enum ClaudeCodeIntegration {
     printf '%s' "$input" | /usr/bin/jq -r '
       (.model.display_name // "Claude")
       + (if .rate_limits.five_hour.used_percentage != null then " · 5h \(.rate_limits.five_hour.used_percentage | floor)%" else "" end)
-      + (if .rate_limits.seven_day.used_percentage != null then " · 7d \(.rate_limits.seven_day.used_percentage | floor)%" else "" end)'
+      + (if .rate_limits.seven_day.used_percentage != null then " · 7d \(.rate_limits.seven_day.used_percentage | floor)%" else "" end)
+      + (if .rate_limits.spend_limit.used_usd != null then " · $\(.rate_limits.spend_limit.used_usd * 100 | floor / 100)"
+           + (if .rate_limits.spend_limit.limit_usd != null then " of $\(.rate_limits.spend_limit.limit_usd | floor)" else "" end)
+         elif .rate_limits.spend_limit.used_percentage != null then " · spend \(.rate_limits.spend_limit.used_percentage | floor)%"
+         else "" end)'
     """#
 
     private static let activitySource = #"""

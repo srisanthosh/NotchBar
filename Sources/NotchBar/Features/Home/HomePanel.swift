@@ -188,7 +188,8 @@ struct HomeClaudeWidget: View {
     let open: () -> Void
 
     var body: some View {
-        let fraction = usage.sessionFraction
+        let fraction = usage.ringFraction
+        let spend = usage.showsSpend ? usage.spendStatus : nil
         VStack(alignment: .leading, spacing: 10) {
             WidgetHeader(title: "Claude", action: open) { ClaudeLogo(size: 13) }
             HStack(spacing: 10) {
@@ -197,19 +198,30 @@ struct HomeClaudeWidget: View {
                     Circle().trim(from: 0, to: max(0.002, fraction))
                         .stroke(usageColor(fraction), style: StrokeStyle(lineWidth: 5, lineCap: .round))
                         .rotationEffect(.degrees(-90))
-                    Text("\(Int((fraction * 100).rounded()))%").font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                    Text(spend.map { $0.limit == nil ? formatUSD($0.spent, compact: true) : "\(Int(($0.fraction * 100).rounded()))%" }
+                         ?? "\(Int((fraction * 100).rounded()))%")
+                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                        .minimumScaleFactor(0.6).lineLimit(1).padding(.horizontal, 4)
                 }
                 .frame(width: 46, height: 46)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(statusText).font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(usage.activity == .idle ? .white : (usage.activity == .waiting ? Color.claudeWaiting : .claude))
-                    TimelineView(.everyMinute) { context in
-                        Text(formatCountdown(to: usage.sessionResetsAt, now: context.date).map { "\($0) left" } ?? "No session")
-                            .font(.system(size: 11)).foregroundStyle(.white.opacity(0.5))
+                    if let spend {
+                        Text(formatUSD(spend.spent, compact: true) + (spend.limit.map { " of \(formatUSD($0, short: true))" } ?? " this month"))
+                            .font(.system(size: 11)).foregroundStyle(.white.opacity(0.5)).lineLimit(1)
+                    } else {
+                        TimelineView(.everyMinute) { context in
+                            Text(formatCountdown(to: usage.sessionResetsAt, now: context.date).map { "\($0) left" } ?? "No session")
+                                .font(.system(size: 11)).foregroundStyle(.white.opacity(0.5))
+                        }
                     }
                 }
             }
-            if let week = usage.weeklyWindows.first {
+            if let spend {
+                Text("Resets \(spend.resetsAt.formatted(.dateTime.month(.abbreviated).day()))")
+                    .font(.system(size: 11)).foregroundStyle(.white.opacity(0.5))
+            } else if let week = usage.weeklyWindows.first {
                 Text("\(week.label) \(Int(week.percent.rounded()))%").font(.system(size: 11)).foregroundStyle(.white.opacity(0.5))
             } else {
                 Text("\(formatTokens(usage.snapshot.weekTokens)) this week").font(.system(size: 11)).foregroundStyle(.white.opacity(0.5))
@@ -221,7 +233,11 @@ struct HomeClaudeWidget: View {
         switch usage.activity {
         case .working: return "Working"
         case .waiting: return "Needs you"
-        case .idle: return usage.sessionIsReal ? "Session" : "Est. session"
+        case .idle:
+            if let spend = usage.showsSpend ? usage.spendStatus : nil {
+                return spend.source == .estimate ? "Est. spend" : spend.label
+            }
+            return usage.sessionIsReal ? "Session" : "Est. session"
         }
     }
 }

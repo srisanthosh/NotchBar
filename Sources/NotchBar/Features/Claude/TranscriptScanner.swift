@@ -11,10 +11,21 @@ final class TranscriptScanner: @unchecked Sendable {
         var interrupted: Set<String>
     }
 
-    private struct Event { let date: Date; let model: String; let tokens: Int; let cost: Double }
+    /// The spend period to total up in dollars, for plans with a spend limit.
+    struct SpendRequest: Equatable {
+        var periodStart: Date
+        var resetsAt: Date
+        /// The last reading or match. Spend after it is added on top of it.
+        var anchorAt: Date?
+    }
+
+    private struct Event { let date: Date; let model: String; let tokens: Int; let cost: Double; let usd: Double }
 
     private let root = ClaudeCodeIntegration.projectsFolder
-    private let lookback: TimeInterval = 8 * 86_400
+    /// The oldest moment the kept events cover. Eight days back for the session and week; a
+    /// spend period reaches back to its start, which for a monthly limit is up to a month.
+    private var coveredFrom: Date?
+    private var spend: SpendRequest?
     private var offsets: [String: UInt64] = [:]
     private var events: [String: Event] = [:]
     private var interrupted: Set<String> = []
@@ -37,10 +48,25 @@ final class TranscriptScanner: @unchecked Sendable {
     /// Reads new lines and recomputes the snapshot.
     /// - Parameter files: Transcripts that changed, or nil to look at every recent transcript.
     /// - Parameter anchor: The start of a five-hour window Claude reported, which beats the guess.
-    func update(files: [String]?, now: Date, anchor: Date? = nil) -> Result {
+    /// - Parameter spend: The spend period to total in dollars, or nil when no spend limit is followed.
+    func update(files: [String]?, now: Date, anchor: Date? = nil, spend: SpendRequest? = nil) -> Result {
         interrupted = []
         if anchor != self.anchor { self.anchor = anchor; eventsChanged = true }
-        let cutoff = now.addingTimeInterval(-lookback)
+        if spend != self.spend { self.spend = spend; eventsChanged = true }
+        var files = files
+        let cutoff = min(now.addingTimeInterval(-8 * 86_400), spend.map { $0.periodStart.addingTimeInterval(-3600) } ?? .distantFuture)
+        var rereading = false
+        if let coveredFrom, cutoff < coveredFrom.addingTimeInterval(-60) {
+            // Events older than the old cutoff were dropped, and the files they came from were
+            // read to the end, so reaching further back means reading everything again. This
+            // happens once, when a spend period starts being followed.
+            offsets = [:]
+            events = [:]
+            files = nil
+            eventsChanged = true
+            rereading = true
+        }
+        coveredFrom = cutoff
         for url in files.map({ $0.map(URL.init(fileURLWithPath:)) }) ?? recentTranscripts(since: cutoff) {
             read(url)
         }
@@ -53,6 +79,8 @@ final class TranscriptScanner: @unchecked Sendable {
             lastSnapshotDay = now
             eventsChanged = false
         }
+        // Reading old lines again finds interrupts long since handled.
+        if rereading { interrupted = [] }
         return Result(snapshot: lastSnapshot!, interrupted: interrupted)
     }
 
@@ -134,7 +162,8 @@ final class TranscriptScanner: @unchecked Sendable {
         // Streaming writes the same response more than once. Keep one per message and request.
         let id = message["id"] as? String ?? object["uuid"] as? String ?? UUID().uuidString
         let key = "\(id)|\(object["requestId"] as? String ?? "")"
-        let event = Event(date: date, model: model, tokens: tokens, cost: cost)
+        let event = Event(date: date, model: model, tokens: tokens, cost: cost,
+                          usd: ModelPricing.usd(model: model, usage: usage))
         if events[key]?.tokens != tokens || events[key] == nil { eventsChanged = true }
         events[key] = event
     }
@@ -169,16 +198,16 @@ final class TranscriptScanner: @unchecked Sendable {
         // A five-hour block starts with the first message after the last one ended. Use on
         // claude.ai or another Mac can start a window earlier than this Mac sees, so a window
         // Claude reported wins over the guess while it lasts.
-        struct Block { var start: Date; var tokens: Int; var cost: Double; var messages: Int }
+        struct Block { var start: Date; var tokens: Int; var cost: Double; var usd: Double; var messages: Int }
         var blocks: [Block] = []
         for e in sorted {
             let anchored = anchor.map { e.date >= $0 && e.date < $0.addingTimeInterval(window) } ?? false
             if var b = blocks.last, e.date < b.start.addingTimeInterval(window), !anchored || b.start == anchor {
-                b.tokens += e.tokens; b.cost += e.cost; b.messages += 1
+                b.tokens += e.tokens; b.cost += e.cost; b.usd += e.usd; b.messages += 1
                 blocks[blocks.count - 1] = b
             } else {
                 let start = anchored ? anchor! : Self.windowStart(for: e.date)
-                blocks.append(Block(start: start, tokens: e.tokens, cost: e.cost, messages: 1))
+                blocks.append(Block(start: start, tokens: e.tokens, cost: e.cost, usd: e.usd, messages: 1))
             }
         }
         snap.peakSessionTokens = blocks.map(\.tokens).max() ?? 0
@@ -186,6 +215,7 @@ final class TranscriptScanner: @unchecked Sendable {
         if let a = active {
             snap.sessionTokens = a.tokens
             snap.sessionCost = a.cost
+            snap.sessionUSD = a.usd
             snap.sessionMessages = a.messages
             snap.sessionStart = a.start
             snap.sessionEnd = a.start.addingTimeInterval(window)
@@ -196,14 +226,32 @@ final class TranscriptScanner: @unchecked Sendable {
         let bucketStart = active?.start ?? now.addingTimeInterval(-window)
         let modelsSince = active?.start ?? weekStart
         var models: [String: Int] = [:]
+        var periodModels: [String: (tokens: Int, usd: Double)] = [:]
+        if let spend {
+            let days = Int((spend.resetsAt.timeIntervalSince(spend.periodStart) / 86_400).rounded(.up))
+            snap.dailyUSD = Array(repeating: 0, count: max(1, min(62, days)))
+            snap.spendAnchorAt = spend.anchorAt
+            snap.spendPeriodStart = spend.periodStart
+        }
         for e in sorted {
-            if e.date >= dayStart { snap.todayTokens += e.tokens }
-            if e.date >= weekStart { snap.weekTokens += e.tokens }
+            if e.date >= dayStart { snap.todayTokens += e.tokens; snap.todayUSD += e.usd }
+            if e.date >= weekStart { snap.weekTokens += e.tokens; snap.weekUSD += e.usd }
+            if let spend, e.date >= spend.periodStart, e.date < spend.resetsAt {
+                snap.periodUSD += e.usd
+                if let at = spend.anchorAt, e.date >= at { snap.sinceAnchorUSD += e.usd }
+                let day = Int(e.date.timeIntervalSince(spend.periodStart) / 86_400)
+                if snap.dailyUSD.indices.contains(day) { snap.dailyUSD[day] += e.usd }
+                let name = prettyModelName(e.model)
+                periodModels[name, default: (0, 0)].tokens += e.tokens
+                periodModels[name, default: (0, 0)].usd += e.usd
+            }
             let bucket = Int(e.date.timeIntervalSince(bucketStart) / 900)
             if (0..<20).contains(bucket) { snap.buckets[bucket] += e.tokens }
             if e.date >= modelsSince { models[prettyModelName(e.model), default: 0] += e.tokens }
         }
         snap.models = models.map { ModelShare(name: $0.key, tokens: $0.value) }.sorted { $0.tokens > $1.tokens }
+        snap.periodModels = periodModels.map { ModelShare(name: $0.key, tokens: $0.value.tokens, usd: $0.value.usd) }
+            .sorted { $0.usd > $1.usd }
         return snap
     }
 }

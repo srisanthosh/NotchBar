@@ -8,8 +8,19 @@ import SwiftUI
 enum Snapshotter {
     static func printUsage() {
         let start = Date()
-        let s = TranscriptScanner().update(files: nil, now: Date()).snapshot
+        let reset = SpendPeriod.monthly.defaultReset(after: start)
+        let spend = TranscriptScanner.SpendRequest(periodStart: SpendPeriod.monthly.start(endingAt: reset), resetsAt: reset)
+        let scanner = TranscriptScanner()
+        let s = scanner.update(files: nil, now: Date(), spend: spend).snapshot
         print(String(format: "Scanned in %.2fs", Date().timeIntervalSince(start)))
+        // A second scan reads only what was added since, as the running app does.
+        let again = Date()
+        _ = scanner.update(files: nil, now: Date(), spend: spend)
+        print(String(format: "Rescanned in %.3fs", Date().timeIntervalSince(again)))
+        print("Spend at list price: this month", formatUSD(s.periodUSD), " 7 days", formatUSD(s.weekUSD),
+              " today", formatUSD(s.todayUSD), " session", formatUSD(s.sessionUSD))
+        print("By day (UTC):", s.dailyUSD.enumerated().filter { $0.element > 0 }.map { "\($0.offset + 1): \(formatUSD($0.element))" }.joined(separator: ", "))
+        print("By model:", s.periodModels.prefix(5).map { "\($0.name) \(formatUSD($0.usd))" }.joined(separator: ", "))
         print("Session:", formatTokens(s.sessionTokens), "in", s.sessionMessages, "replies, ends", s.sessionEnd.map { "\($0)" } ?? "-")
         print("Today:", formatTokens(s.todayTokens), " Week:", formatTokens(s.weekTokens), " Busiest session:", formatTokens(s.peakSessionTokens))
         print("Models:", s.models.prefix(4).map { "\($0.name) \(formatTokens($0.tokens))" }.joined(separator: ", "))
@@ -59,6 +70,37 @@ enum Snapshotter {
         let working = ClaudeUsageStore(preview: usageSample, limits: limits, activity: .working)
         let waiting = ClaudeUsageStore(preview: usageSample, limits: limits, activity: .waiting)
         let estimate = ClaudeUsageStore(preview: usageSample, limits: nil)
+
+        // Spend limit: $1,240 of $4,000 a month, two-thirds of the way through it.
+        let spendReset = SpendPeriod.monthly.defaultReset(after: now)
+        let spendStart = SpendPeriod.monthly.start(endingAt: spendReset)
+        var spendSample = usageSample
+        spendSample.todayUSD = 38.4
+        spendSample.weekUSD = 286
+        spendSample.periodUSD = 1_105
+        spendSample.spendPeriodStart = spendStart
+        let spendDays = Int((spendReset.timeIntervalSince(spendStart) / 86_400).rounded(.up))
+        let elapsedDays = Int(now.timeIntervalSince(spendStart) / 86_400)
+        spendSample.dailyUSD = (0..<spendDays).map { day in
+            day > elapsedDays ? 0 : [42, 61, 18, 0, 0, 75, 88, 54, 39, 66, 12, 0, 70, 95, 58, 47, 81, 22, 0, 0, 64, 38, 59, 73, 44, 0, 0, 69, 52, 77, 31][day % 31]
+        }
+        spendSample.periodModels = [ModelShare(name: "Opus 5.5", tokens: 0, usd: 812), ModelShare(name: "Sonnet 5.5", tokens: 0, usd: 293)]
+        var readingSample = spendSample
+        let readingAt = now.addingTimeInterval(-240)
+        readingSample.spendAnchorAt = readingAt
+        readingSample.sinceAnchorUSD = 2.6
+        let spendLive = ClaudeUsageStore(preview: readingSample, limits: RealLimits(
+            session: nil, weekly: [],
+            spend: SpendWindow(usedUSD: 1_237.4, limitUSD: 4_000, percent: 31, period: "monthly", resetsAt: spendReset),
+            updatedAt: readingAt))
+        var matchedSample = spendSample
+        let matchedAt = now.addingTimeInterval(-3 * 3600)
+        matchedSample.spendAnchorAt = matchedAt
+        matchedSample.sinceAnchorUSD = 21.5
+        let spendMatched = ClaudeUsageStore(preview: matchedSample, limits: nil, activity: .working,
+            spendMatch: SpendMatch(usedUSD: 1_218.5, limitUSD: 4_000, period: .monthly, resetsAt: spendReset, at: matchedAt))
+        let spendEstimate = ClaudeUsageStore(preview: spendSample, limits: nil)
+        spendEstimate.plan = .spend
 
         // Timer
         let idleTimer = TimerModel(persist: false)
@@ -181,6 +223,11 @@ enum Snapshotter {
         render("13-claude-live", configure: expanded(.claude))
         render("14-claude-waiting", usage: waiting, configure: expanded(.claude))
         render("15-claude-estimate", usage: estimate, configure: expanded(.claude))
+        render("15b-claude-spend", usage: spendLive, configure: expanded(.claude))
+        render("15c-claude-spend-matched", usage: spendMatched, configure: expanded(.claude))
+        render("15d-claude-spend-estimate", usage: spendEstimate, configure: expanded(.claude))
+        render("15e-home-spend", usage: spendMatched, configure: expanded(.home))
+        render("15f-collapsed-spend", media: nothing, usage: spendLive)
         render("16-timer-idle", configure: expanded(.timer))
         render("17-timer-running", timer: runningTimer, configure: expanded(.timer))
         render("18-timer-collapsed", timer: runningTimer)

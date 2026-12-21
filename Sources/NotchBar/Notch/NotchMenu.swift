@@ -51,10 +51,17 @@ enum NotchMenu {
 
     private static func addClaudeItems(to menu: NSMenu, vm: NotchViewModel) {
         let usage = vm.usage
-        menu.addItem(submenu("Estimated Session Limit", items: SessionLimit.allCases.map { option in
-            Item(option.label, checked: usage.sessionLimit == option) { usage.sessionLimit = option }
+        menu.addItem(submenu("Claude Plan Limit", items: LimitPlan.allCases.map { option in
+            Item(option.label, checked: usage.plan == option) { usage.plan = option }
         }))
-        menu.addItem(Item("Match Claude's Usage…") { UsageMatchPrompt.run(usage: usage, vm: vm) })
+        if usage.showsSpend {
+            menu.addItem(Item("Match Claude's Spend…") { UsageMatchPrompt.runSpend(usage: usage, vm: vm) })
+        } else {
+            menu.addItem(submenu("Estimated Session Limit", items: SessionLimit.allCases.map { option in
+                Item(option.label, checked: usage.sessionLimit == option) { usage.sessionLimit = option }
+            }))
+            menu.addItem(Item("Match Claude's Usage…") { UsageMatchPrompt.run(usage: usage, vm: vm) })
+        }
         if usage.hasHooks {
             menu.addItem(Item("Disconnect Claude Code") { usage.disconnect() })
         } else {
